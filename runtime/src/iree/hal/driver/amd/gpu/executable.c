@@ -16,7 +16,6 @@
 #include "iree/hal/driver/amd/fabric/memory_transition.h"
 #include "iree/hal/driver/amd/gpu/dispatch.h"
 #include "iree/hal/driver/amd/gpu/image/hsaco.h"
-#include "iree/hal/driver/amd/gpu/profiler_code_object.h"
 #include "iree/hal/driver/amd/status.h"
 
 //===----------------------------------------------------------------------===//
@@ -43,6 +42,8 @@ typedef struct iree_hal_amd_gpu_executable_variant_t {
   void* functions;
   // Inline prepared conversion program, or NULL when no function needs packets.
   iree_hal_amd_gpu_pm4_launch_t* packet_program;
+  // Returned by the observer when this placement was committed.
+  uint64_t observer_handle;
 } iree_hal_amd_gpu_executable_variant_t;
 
 // One added queue placement carries everything needed to release its backing
@@ -118,8 +119,8 @@ typedef struct iree_hal_amd_gpu_executable_t {
   iree_atomic_intptr_t profile_metadata;
   // Lazy executable-owned views in image symbol order.
   iree_hal_buffer_t** globals;
-  // Optional external profiler code-object ID (0 when no profiler is active).
-  uint64_t profiler_code_object_id;
+  // Borrowed from the device through the last placement unload; may be NULL.
+  const iree_hal_amd_gpu_code_object_observer_t* code_object_observer;
   // Presecured native release; context teardown joins its terminal callback.
   iree_hal_amd_gpu_memory_release_t release;
 } iree_hal_amd_gpu_executable_t;
@@ -139,9 +140,32 @@ static iree_hal_amd_gpu_function_t* iree_hal_amd_gpu_executable_function(
                                             executable->function_size);
 }
 
+static void iree_hal_amd_gpu_executable_notify_load(void* user_data,
+                                                    uint32_t ordinal) {
+  iree_hal_amd_gpu_executable_t* executable = user_data;
+  iree_hal_amd_gpu_executable_variant_t* variant =
+      ordinal < executable->variant_count
+          ? &executable->variants[ordinal]
+          : &executable->tsan->placements[ordinal]->variant;
+  const iree_hal_amd_gpu_code_object_load_t load = {
+      .native_identity = &executable->context->endpoint_info.native_identity,
+      .image = &executable->image,
+      .load_base = variant->bindings[1].device_address,
+      .queue_ordinal = ordinal,
+  };
+  const iree_hal_amd_gpu_code_object_observer_t* observer =
+      executable->code_object_observer;
+  variant->observer_handle = observer->on_load(observer->user_data, &load);
+}
+
 static void iree_hal_amd_gpu_executable_release_variant_metadata(
     iree_hal_amd_gpu_executable_t* executable,
     iree_hal_amd_gpu_executable_variant_t* variant) {
+  if (variant->observer_handle) {
+    const iree_hal_amd_gpu_code_object_observer_t* observer =
+        executable->code_object_observer;
+    observer->on_unload(observer->user_data, variant->observer_handle);
+  }
   iree_hal_amd_gpu_code_upload_free(variant->upload);
   if (variant->asan) {
     iree_hal_amd_fabric_asan_advise_range(
@@ -218,11 +242,6 @@ static void iree_hal_amd_gpu_executable_free(void* user_data) {
 static void iree_hal_amd_gpu_executable_destroy(
     iree_hal_executable_t* base_executable) {
   iree_hal_amd_gpu_executable_t* executable = (void*)base_executable;
-  if (executable->profiler_code_object_id != 0) {
-    iree_hal_amd_gpu_profiler_notify_code_object_unload(
-        executable->profiler_code_object_id);
-    executable->profiler_code_object_id = 0;
-  }
   iree_hal_amd_gpu_executable_release_metadata(executable);
   iree_hal_amd_gpu_context_release_memory(
       executable->context, executable->variant_count, executable->memories,
@@ -1071,6 +1090,7 @@ iree_status_t iree_hal_amd_gpu_executable_create(
                                    &executable->base);
     executable->host_allocator = host_allocator;
     executable->context = context;
+    executable->code_object_observer = options->code_object_observer;
     executable->image = image;
     memset(&image, 0, sizeof(image));
     executable->variant_count = variant_count;
@@ -1103,6 +1123,9 @@ iree_status_t iree_hal_amd_gpu_executable_create(
       executable->tsan->client = (iree_hal_amd_gpu_tsan_client_t){
           .resource = (iree_hal_resource_t*)executable,
           .prepare = iree_hal_amd_gpu_executable_prepare_queue,
+          .commit = options->code_object_observer
+                        ? iree_hal_amd_gpu_executable_notify_load
+                        : NULL,
           .release = iree_hal_amd_gpu_executable_release_queue,
       };
       executable->queue_image_addresses =
@@ -1162,11 +1185,9 @@ iree_status_t iree_hal_amd_gpu_executable_create(
   }
   iree_hal_amd_gpu_image_deinitialize(&image);
   if (iree_status_is_ok(status)) {
-    executable->profiler_code_object_id =
-        iree_hal_amd_gpu_profiler_notify_code_object_load(
-            executable->context, &executable->image,
-            executable->variants[0].bindings[1].device_address,
-            executable->host_allocator);
+    if (!tsan_enabled && options->code_object_observer) {
+      iree_hal_amd_gpu_executable_notify_load(executable, 0);
+    }
     *out_executable = &executable->base;
   } else if (executable) {
     iree_hal_amd_gpu_executable_release_metadata(executable);

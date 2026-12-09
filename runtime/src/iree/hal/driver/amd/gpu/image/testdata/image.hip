@@ -21,6 +21,9 @@ __attribute__((device, used, visibility("default"))) unsigned* image_pointer =
 // rename this symbol to exercise each reserved runtime configuration name.
 __attribute__((device, used,
                visibility("default"))) unsigned image_runtime_config[16];
+// Exact-sized stand-in for the TSAN configuration in placement tests.
+__attribute__((device, used,
+               visibility("default"))) unsigned image_tsan_config[8];
 
 __attribute__((global)) void image_transform(unsigned* output, unsigned value) {
   if (__builtin_amdgcn_workgroup_id_x() == 0 &&

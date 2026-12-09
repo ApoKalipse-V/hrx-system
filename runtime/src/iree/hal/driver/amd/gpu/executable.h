@@ -10,6 +10,7 @@
 #include "iree/hal/driver/amd/fabric/asan.h"
 #include "iree/hal/driver/amd/fabric/memory.h"
 #include "iree/hal/driver/amd/gpu/code.h"
+#include "iree/hal/driver/amd/gpu/code_object_observer.h"
 #include "iree/hal/driver/amd/gpu/code_queue.h"
 #include "iree/hal/driver/amd/gpu/feedback.h"
 #include "iree/hal/driver/amd/gpu/kernarg.h"
@@ -49,6 +50,8 @@ typedef struct iree_hal_amd_gpu_executable_options_t {
   iree_hal_amd_fabric_asan_t* asan;
   // Optional cold registry preparing placements for current and future queues.
   iree_hal_amd_gpu_tsan_registry_t* tsan;
+  // Borrowed device-owned observer, or NULL to skip placement notifications.
+  const iree_hal_amd_gpu_code_object_observer_t* code_object_observer;
 } iree_hal_amd_gpu_executable_options_t;
 
 // Copies the public artifact, admits its image, and loads native backing for

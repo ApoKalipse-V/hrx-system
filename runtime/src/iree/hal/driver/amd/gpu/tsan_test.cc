@@ -310,6 +310,7 @@ class TsanRegistryTest : public TsanPlacementTest {
     bool placed = false;
     // Calls made while the registry owns a live preparation reference.
     uint32_t prepare_count = 0;
+    uint32_t commit_count = 0;
     // Final destruction observation; test storage remains available for checks.
     std::atomic<bool> destroyed = false;
     // Controlled native-upload dependency invoked during placement.
@@ -356,6 +357,12 @@ class TsanRegistryTest : public TsanPlacementTest {
             image.on_release();
           }
         }
+      };
+      client.commit = [](void* user_data, uint32_t ordinal) {
+        auto& image = *static_cast<Image*>(user_data);
+        EXPECT_EQ(ordinal, 3u);
+        EXPECT_TRUE(image.placed);
+        ++image.commit_count;
       };
     }
 
@@ -412,6 +419,8 @@ TEST_P(TsanRegistryTest, FailedImagePreparationRollsBackOnlyNewMembership) {
       iree_hal_amd_gpu_tsan_registry_add_queue(&registry_, 3));
   EXPECT_FALSE(first.placed);
   EXPECT_FALSE(second.placed);
+  EXPECT_EQ(first.commit_count, 0u);
+  EXPECT_EQ(second.commit_count, 0u);
   EXPECT_EQ(registry_.queues[3], nullptr);
   EXPECT_TRUE(local_.bytes.empty());
   EXPECT_TRUE(system_.bytes.empty());
@@ -419,12 +428,15 @@ TEST_P(TsanRegistryTest, FailedImagePreparationRollsBackOnlyNewMembership) {
   IREE_EXPECT_OK(iree_hal_amd_gpu_tsan_registry_add_queue(&registry_, 3));
   EXPECT_TRUE(first.placed);
   EXPECT_TRUE(second.placed);
+  EXPECT_EQ(first.commit_count, 1u);
+  EXPECT_EQ(second.commit_count, 1u);
   rejected.fail = true;
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_RESOURCE_EXHAUSTED,
       iree_hal_amd_gpu_tsan_registry_register(&registry_, &rejected.client));
   EXPECT_EQ(rejected.client.registry, nullptr);
   EXPECT_FALSE(rejected.placed);
+  EXPECT_EQ(rejected.commit_count, 0u);
   EXPECT_TRUE(first.placed);
   EXPECT_TRUE(second.placed);
   iree_hal_amd_gpu_tsan_registry_remove_queue(&registry_, 3);

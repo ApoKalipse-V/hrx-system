@@ -7,6 +7,7 @@
 #include "iree/hal/driver/amd/driver.h"
 
 #include <stdlib.h>
+#include <string.h>
 
 #include "amdf/gpu.h"
 #include "iree/hal/driver/amd/fabric/fabric.h"
@@ -295,6 +296,14 @@ static iree_status_t iree_hal_amd_driver_create_gpu_device(
     iree_allocator_t host_allocator, iree_hal_device_t** out_device) {
   iree_hal_amd_gpu_device_options_t options;
   iree_hal_amd_gpu_device_options_initialize(&options);
+  const char* profiler = getenv("HAL_AMD_GPU_ROCPROFILER");
+  if (profiler) {
+    if (strcmp(profiler, "0") != 0 && strcmp(profiler, "1") != 0) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "HAL_AMD_GPU_ROCPROFILER must be 0 or 1");
+    }
+    options.external_profiler_notifications = profiler[0] == '1';
+  }
   for (iree_host_size_t i = 0; i < param_count; ++i) {
     if (iree_string_view_equal(params[i].key, IREE_SV("asan_report_policy")) ||
         iree_string_view_equal(params[i].key, IREE_SV("tsan_report_policy"))) {

@@ -45,6 +45,7 @@
 #include "iree/hal/driver/amd/gpu/queue/sdma/queue.h"
 #include "iree/hal/driver/amd/gpu/queue/semaphore.h"
 #include "iree/hal/driver/amd/gpu/queue/transfer_memory.h"
+#include "iree/hal/driver/amd/gpu/rocprofiler_observer.h"
 #include "iree/hal/driver/amd/gpu/target/selection.h"
 #include "iree/hal/driver/amd/status.h"
 #include "iree/hal/utils/device_spec_builder.h"
@@ -193,6 +194,8 @@ typedef struct iree_hal_amd_gpu_device_t {
   iree_hal_amd_gpu_semaphore_wait_context_t semaphore_wait;
   // Optional shared shader reports, consumed within the serialized drain.
   iree_hal_amd_gpu_feedback_t feedback;
+  // Optional device-scoped binding to the resident ROCprofiler SDK.
+  iree_hal_amd_gpu_rocprofiler_observer_t rocprofiler;
   // Optional profiling session, owned until externally serialized idle end.
   iree_hal_amd_gpu_profile_t* profile;
   // Retained placement-local process infrastructure, independent of the pool.
@@ -248,6 +251,7 @@ void iree_hal_amd_gpu_device_options_initialize(
       .completion_spin_ns = 1000000000,
       .code_publication_timeout_ms = 60000,
       .failure_timeout_ms = 30000,
+      .external_profiler_notifications = true,
       .queue = {.ring_byte_length = 0,
                 .retirement_capacity = 256,
                 .argument_capacity = 65536,
@@ -731,6 +735,7 @@ static bool iree_hal_amd_gpu_device_release_children(
   }
   // All executable payloads and their sanitizer registrations have retired.
   // Native backing release joins before the final address domain is removed.
+  iree_hal_amd_gpu_rocprofiler_observer_deinitialize(&device->rocprofiler);
   iree_hal_amd_gpu_tsan_registry_deinitialize(device->memory.tsan);
   iree_allocator_free(device->host_allocator, device->memory.tsan);
   if (device->memory.asan) {
@@ -1528,6 +1533,10 @@ iree_status_t iree_hal_amd_gpu_device_create(
                                          device->code_publication_timeout, code,
                                          upload);
   if (iree_status_is_ok(status)) {
+    if (options->external_profiler_notifications) {
+      iree_hal_amd_gpu_rocprofiler_observer_initialize(host_allocator,
+                                                       &device->rocprofiler);
+    }
     *out_device = base;
   } else {
     iree_hal_device_release(base);
@@ -1656,6 +1665,8 @@ static iree_status_t iree_hal_amd_gpu_device_load_executable(
       .feedback = device->feedback.context ? &device->feedback : NULL,
       .asan = device->memory.asan,
       .tsan = device->memory.tsan,
+      .code_object_observer =
+          iree_hal_amd_gpu_rocprofiler_observer_get(&device->rocprofiler),
   };
   return iree_hal_amd_gpu_executable_create(family, device->context, &options,
                                             params, device->host_allocator,

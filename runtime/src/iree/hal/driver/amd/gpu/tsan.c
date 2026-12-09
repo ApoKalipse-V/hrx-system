@@ -245,10 +245,12 @@ iree_status_t iree_hal_amd_gpu_tsan_registry_add_queue(
                                               &registry->options, shadow);
   }
   iree_hal_amd_gpu_tsan_client_t* client = NULL;
+  bool needs_commit = false;
   while (
       iree_status_is_ok(status) &&
       (client = iree_hal_amd_gpu_tsan_registry_next_client(registry, client))) {
     status = client->prepare(client->resource, ordinal, &shadow->config);
+    needs_commit |= client->commit != NULL;
   }
   if (client) {
     iree_hal_resource_release(client->resource);
@@ -256,6 +258,15 @@ iree_status_t iree_hal_amd_gpu_tsan_registry_add_queue(
   if (iree_status_is_ok(status)) {
     registry->queues[ordinal] = shadow;
     registry->count = iree_max(registry->count, ordinal + 1);
+    if (needs_commit) {
+      for (client = iree_hal_amd_gpu_tsan_registry_next_client(registry, NULL);
+           client; client = iree_hal_amd_gpu_tsan_registry_next_client(
+                       registry, client)) {
+        if (client->commit) {
+          client->commit(client->resource, ordinal);
+        }
+      }
+    }
   } else {
     iree_hal_amd_gpu_tsan_registry_release_queue(registry, ordinal);
     if (shadow) {
@@ -325,6 +336,13 @@ iree_status_t iree_hal_amd_gpu_tsan_registry_register(
     }
   }
   if (iree_status_is_ok(status)) {
+    if (client->commit) {
+      for (uint32_t i = 0; i < registry->count; ++i) {
+        if (registry->queues[i]) {
+          client->commit(client->resource, i);
+        }
+      }
+    }
     iree_slim_mutex_lock(&registry->clients_mutex);
     client->registry = registry;
     client->next = registry->clients;

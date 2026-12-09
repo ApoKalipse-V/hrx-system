@@ -39,6 +39,8 @@ struct NativeMemory {
   amdf_memory_create_info_t request = {};
   // Independent device address assigned to this native allocation domain.
   uint64_t device_address = UINT64_C(0x1200000000);
+  // Additional backing slots for tests with multiple live placements.
+  NativeMemory* next = nullptr;
   // Ordinal of the fallible native call to fail, or zero for normal operation.
   uint32_t fail_at = 0;
   // Number of fallible calls performed in this construction.
@@ -112,6 +114,9 @@ struct NativeMemory {
       *out_release_info = {};
     }
     auto& self = *reinterpret_cast<NativeMemory*>(scope);
+    if (self.next && self.allocations) {
+      return Create(self.next->scope(), info, out_memory, out_release_info);
+    }
     const auto status = self.Step();
     if (!amdf_status_is_ok(status)) {
       return status;
@@ -526,15 +531,17 @@ class ExecutableTest : public ::testing::TestWithParam<
     EXPECT_TRUE(found);
     return global;
   }
-  void RenameConfiguration(const char* name) {
-    constexpr char source[] = "image_runtime_config";
+  void RenameConfiguration(const char* name,
+                           const char* source = "image_runtime_config") {
+    const size_t length = std::strlen(source) + 1;
+    ASSERT_LE(std::strlen(name) + 1, length);
     size_t replacements = 0;
     auto cursor = bytes_.begin();
-    while ((cursor = std::search(cursor, bytes_.end(), std::begin(source),
-                                 std::end(source))) != bytes_.end()) {
-      std::fill_n(cursor, sizeof(source), uint8_t{0});
+    while ((cursor = std::search(cursor, bytes_.end(), source,
+                                 source + length)) != bytes_.end()) {
+      std::fill_n(cursor, length, uint8_t{0});
       std::memcpy(&*cursor, name, std::strlen(name));
-      cursor += sizeof(source);
+      cursor += length;
       ++replacements;
     }
     ASSERT_GT(replacements, 0u);
@@ -569,6 +576,26 @@ class ExecutableTest : public ::testing::TestWithParam<
   iree_hal_amd_fabric_memory_options_t memory_ = {};
   // Call-only construction arguments.
   iree_hal_amd_gpu_executable_options_t options_ = {};
+  std::vector<uint64_t> loaded_, unloaded_;
+  bool decline_ = false;
+  iree_hal_amd_gpu_code_object_observer_t observer_ = {
+      this,
+      [](void* data,
+         const iree_hal_amd_gpu_code_object_load_t* load) -> uint64_t {
+        auto& test = *static_cast<ExecutableTest*>(data);
+        EXPECT_EQ(load->native_identity,
+                  &test.context_.endpoint_info.native_identity);
+        EXPECT_EQ(load->image->metadata.kernel_count,
+                  test.image_.metadata.kernel_count);
+        EXPECT_EQ(load->queue_ordinal, test.loaded_.size());
+        test.loaded_.push_back(load->load_base);
+        return test.decline_ ? 0 : load->load_base + 1;
+      },
+      [](void* data, uint64_t handle) {
+        auto& test = *static_cast<ExecutableTest*>(data);
+        EXPECT_EQ(test.native_.allocations, 1u);
+        test.unloaded_.push_back(handle);
+      }};
   // Device-owned feedback metadata surviving individual image releases.
   iree_hal_amd_gpu_feedback_t feedback_ = {};
   // Owning HAL resource reference.
@@ -1052,6 +1079,7 @@ TEST_P(ExecutableTest, NativeConstructionFailuresReleasePartialOwnership) {
   IREE_ASSERT_OK(Load());
   const uint32_t call_count = native_.calls;
   Release();
+  options_.code_object_observer = &observer_;
   for (uint32_t i = 1; i <= call_count; ++i) {
     SCOPED_TRACE(i);
     native_.fail_at = i;
@@ -1061,6 +1089,8 @@ TEST_P(ExecutableTest, NativeConstructionFailuresReleasePartialOwnership) {
     EXPECT_EQ(native_.allocations, 0u);
     EXPECT_EQ(native_.mappings, 0u);
   }
+  EXPECT_TRUE(loaded_.empty());
+  EXPECT_TRUE(unloaded_.empty());
 }
 
 TEST_P(ExecutableTest, LoadingAndRollbackProgressDuringBulkAllocation) {
@@ -1115,6 +1145,7 @@ TEST_P(ExecutableTest, HostConstructionFailuresReleasePartialOwnership) {
   IREE_ASSERT_OK(Load({&baseline, FailingAllocator::Control}));
   Release();
   ASSERT_TRUE(baseline.live.empty());
+  options_.code_object_observer = &observer_;
   for (size_t i = 1; i <= baseline.calls; ++i) {
     SCOPED_TRACE(i);
     FailingAllocator state = {.fail_at = i};
@@ -1125,6 +1156,65 @@ TEST_P(ExecutableTest, HostConstructionFailuresReleasePartialOwnership) {
     EXPECT_EQ(native_.allocations, 0u);
     EXPECT_EQ(native_.mappings, 0u);
   }
+  EXPECT_TRUE(loaded_.empty());
+  EXPECT_TRUE(unloaded_.empty());
+}
+
+TEST_P(ExecutableTest, ObserverMayDeclineSharedPlacement) {
+  options_.code_object_observer = &observer_;
+  for (bool decline : {false, true}) {
+    decline_ = decline;
+    IREE_ASSERT_OK(Load());
+    EXPECT_EQ(loaded_, (std::vector<uint64_t>{native_.device_address}));
+    Release();
+    EXPECT_EQ(unloaded_,
+              decline ? std::vector<uint64_t>{}
+                      : std::vector<uint64_t>{native_.device_address + 1});
+    loaded_.clear();
+    unloaded_.clear();
+  }
+}
+
+TEST_P(ExecutableTest, ObserverTracksEveryTsanPlacement) {
+  RenameConfiguration("iree_tsan_config", "image_tsan_config");
+  NativeMemory second, third;
+  second.device_address = native_.device_address + 0x100000;
+  third.device_address = second.device_address + 0x100000;
+  native_.next = &second;
+  second.next = &third;
+  // Provide already-provisioned shadows. Native shadow acquisition is
+  // exercised by TsanRegistryTest. Here we control only the queue lifecycle.
+  iree_hal_amd_gpu_tsan_registry_t registry;
+  iree_hal_amd_gpu_tsan_options_t options = {};
+  iree_hal_amd_gpu_tsan_registry_initialize(&context_, 1, 2, &options,
+                                            iree_allocator_system(), &registry);
+  iree_hal_amd_gpu_tsan_t shadow = {};
+  registry.queues[0] = registry.queues[1] = &shadow;
+  registry.count = 2;
+  options_.tsan = &registry;
+  options_.code_object_observer = &observer_;
+  IREE_ASSERT_OK(Load());
+  EXPECT_EQ(loaded_, (std::vector<uint64_t>{native_.device_address,
+                                            second.device_address}));
+  auto* client = registry.clients;
+  iree_status_t status = client->prepare(client->resource, 2, &shadow.config);
+  if (iree_status_is_ok(status)) {
+    client->commit(client->resource, 2);
+  }
+  IREE_EXPECT_OK(status);
+  EXPECT_EQ(loaded_, (std::vector<uint64_t>{native_.device_address,
+                                            second.device_address,
+                                            third.device_address}));
+  client->release(client->resource, 2);
+  EXPECT_EQ(unloaded_, (std::vector<uint64_t>{third.device_address + 1}));
+  Release();
+  EXPECT_EQ(unloaded_, (std::vector<uint64_t>{third.device_address + 1,
+                                              native_.device_address + 1,
+                                              second.device_address + 1}));
+  EXPECT_EQ(second.allocations, 0u);
+  EXPECT_EQ(third.allocations, 0u);
+  registry.queues[0] = registry.queues[1] = nullptr;
+  iree_hal_amd_gpu_tsan_registry_deinitialize(&registry);
 }
 
 TEST_P(ExecutableTest, FinalReleaseDoesNotWaitForNativeCleanup) {

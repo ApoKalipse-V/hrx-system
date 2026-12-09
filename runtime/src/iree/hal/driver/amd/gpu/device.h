@@ -51,6 +51,8 @@ typedef struct iree_hal_amd_gpu_device_options_t {
   // threshold, in milliseconds. Expiry preserves unproven native ownership;
   // kernel calls and live CPU borrowers still must join. Zero reports at once.
   uint32_t failure_timeout_ms;
+  // Discover an in-process profiler for executable load/unload notifications.
+  bool external_profiler_notifications;
   // Initial per-queue storage. Native growth uses the fabric allocation owner.
   struct {
     // Native command storage capacity in bytes, or zero for the protocol's

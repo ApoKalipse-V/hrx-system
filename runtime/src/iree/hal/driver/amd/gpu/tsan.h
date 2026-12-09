@@ -100,6 +100,9 @@ typedef struct iree_hal_amd_gpu_tsan_client_t {
   // Prepares the image's native placement before a queue can accept work.
   iree_status_t (*prepare)(void* user_data, uint32_t ordinal,
                            const iree_hal_amd_gpu_tsan_config_t* config);
+  // Optional notification once all placements for a registration or queue
+  // addition succeeded, before unlocking the queue directory.
+  void (*commit)(void* user_data, uint32_t ordinal);
   // Detaches a placement after native use joins; absent placements are a no-op.
   void (*release)(void* user_data, uint32_t ordinal);
 } iree_hal_amd_gpu_tsan_client_t;

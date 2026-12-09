@@ -81,6 +81,7 @@ iree_runtime_cc_library(
         ":feedback",
         ":profile",
         ":publication",
+        ":rocprofiler_observer",
         ":tsan",
         "//libamdf:headers",
         "//runtime/src/iree/async",
@@ -194,19 +195,38 @@ iree_runtime_cc_test(
 )
 
 iree_runtime_cc_library(
+    name = "code_object_observer",
+    hdrs = ["code_object_observer.h"],
+    visibility = ["//visibility:private"],
+    deps = [
+        "//libamdf:headers",
+        "//runtime/src/iree/hal/driver/amd/gpu/image",
+    ],
+)
+
+iree_runtime_cc_library(
+    name = "rocprofiler_observer",
+    srcs = ["rocprofiler_observer.c"],
+    hdrs = ["rocprofiler_observer.h"],
+    target_compatible_with = _NATIVE_DEVICE_COMPATIBLE_WITH,
+    visibility = ["//visibility:private"],
+    deps = [
+        ":code_object_observer",
+        "//build_tools/bazel:dl",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base:core_headers",
+    ],
+)
+
+iree_runtime_cc_library(
     name = "executable",
-    srcs = [
-        "executable.c",
-        "profiler_code_object.c",
-    ],
-    hdrs = [
-        "executable.h",
-        "profiler_code_object.h",
-    ],
+    srcs = ["executable.c"],
+    hdrs = ["executable.h"],
     target_compatible_with = _NATIVE_DEVICE_COMPATIBLE_WITH,
     visibility = ["//runtime/src/iree/hal/driver/amd/gpu:__subpackages__"],
     deps = [
         ":code",
+        ":code_object_observer",
         ":context",
         ":dispatch",
         ":feedback",
@@ -233,6 +253,18 @@ iree_runtime_cc_library(
         "//runtime/src/iree/hal/driver/amd/gpu/queue/pm4:dispatch",
         "//runtime/src/iree/hal/driver/amd/gpu/queue/pm4:launch",
         "//runtime/src/iree/hal/driver/amd/gpu/target:identity",
+    ],
+)
+
+iree_runtime_cc_test(
+    name = "rocprofiler_observer_test",
+    srcs = ["rocprofiler_observer_test.cc"],
+    target_compatible_with = _NATIVE_DEVICE_COMPATIBLE_WITH,
+    deps = [
+        ":rocprofiler_observer",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
     ],
 )
 

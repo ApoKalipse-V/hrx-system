@@ -419,6 +419,41 @@ they have no inferred host epoch and cannot establish
 host-request-to-first-workgroup latency. Queue events remain the lighter option
 when device intervals are unnecessary.
 
+## Profiling HRX executables with rocprofv3
+
+On 64-bit Linux, device ATT requires KFD and an SDK that exports the tagged
+`agent_id` version of `rocprofiler_notify_code_object_load` and its paired
+unload entry point.
+
+```sh
+rocprofv3 --att --att-no-intercept -- ./app
+rocprofv3 --att --selected-regions -- ./app-with-roctx-regions
+rocprofv3 --att --att-no-intercept --preload /path/to/hrx/libamdhip64.so -- ./hip-app
+```
+
+At GPU device creation, `HAL_AMD_GPU_ROCPROFILER=1` (the default when unset)
+looks for an already-loaded SDK. It never loads the SDK into an unprofiled
+process. Set it to `0` to disable discovery, including under `rocprofv3`.
+Any other value fails GPU device creation with `INVALID_ARGUMENT`. A profiler
+loaded later can observe devices created after it loads.
+
+After publishing code and before the first possible dispatch, HRX reports the
+raw ELF, kernel symbols, and GPU load address. A shared image registers once;
+a shader TSAN image registers once per queue placement, each with its own
+address. HRX reports unload after the placement's last native use and before
+releasing its backing. The device connection stays open for these callbacks.
+
+Linux DRM endpoints use the render minor. On WSL, HRX builds the same symbol
+list and supplies the adapter LUID and physical-adapter index. The SDK currently
+returns `NOT_IMPLEMENTED` for that identity, so no code object is registered.
+This metadata path does not enable ATT on WSL or native Windows.
+
+The SDK can duplicate the open render fd and owns its tracing queues, buffers,
+and SQTT programming. It drains and finalizes its own work; HRX device teardown
+joins HRX work. A future native SQTT collector would need exclusive access to
+the same device. Built-in profiling via `HRX_PROFILE_FILE` can run alongside
+external ATT.
+
 ## Memory construction
 
 An engine captures its native API, instance, device, storage scopes, family

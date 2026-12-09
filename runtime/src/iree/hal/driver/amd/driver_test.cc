@@ -31,10 +31,8 @@ constexpr std::array kSchemes = {
     std::pair{"xdna", IREE_HAL_AMD_XDNA_ENABLED},
 };
 
-// Tests mutate only these selection variables and restore the caller's
-// environment. A whitespace-only value exercises the empty-list contract on
-// both CRTs: the Windows CRT setter removes a variable when given an empty
-// string.
+// Restores the caller's environment. On Windows the CRT setter removes a
+// variable when given an empty string.
 class ScopedEnvironment {
  public:
   explicit ScopedEnvironment(const char* name) : name_(name) {
@@ -363,6 +361,8 @@ class DriverTest : public ::testing::Test {
 
   // Physical GPU assignment constrains all GPU schemes and opaque IDs.
   ScopedEnvironment gpu_assignment_{"HAL_AMD_GPU_ASSIGNMENT"};
+  // External code-object notifications are configured at GPU device creation.
+  ScopedEnvironment gpu_rocprofiler_{"HAL_AMD_GPU_ROCPROFILER"};
   // Scheme selections are independent even when they name the same endpoints.
   ScopedEnvironment rdna_visibility_{"HAL_VISIBLE_RDNA_DEVICES"};
   // CDNA visibility is independent of RDNA and the combined GPU view.
@@ -380,6 +380,25 @@ class DriverTest : public ::testing::Test {
 };
 
 #if IREE_HAL_AMD_GPU_ENABLED
+
+TEST_F(DriverTest, RocprofilerOptionIsValidatedBeforeGpuActivation) {
+  IREE_ASSERT_OK(CreateDriver());
+  // Unset, 0, and 1 all reach the fake native device constructor.
+  CreatePath(IREE_SV("0"), IREE_STATUS_RESOURCE_EXHAUSTED, 2);
+  for (const char* value : {"0", "1"}) {
+    gpu_rocprofiler_.Set(value);
+    CreatePath(IREE_SV("0"), IREE_STATUS_RESOURCE_EXHAUSTED, 2);
+  }
+  for (const char* value : {"2", "true", "01", " 0", "1 "}) {
+    SCOPED_TRACE(value);
+    gpu_rocprofiler_.Set(value);
+    CreatePath(IREE_SV("0"), IREE_STATUS_INVALID_ARGUMENT, 0);
+  }
+#if !defined(IREE_PLATFORM_WINDOWS)
+  gpu_rocprofiler_.Set("");
+  CreatePath(IREE_SV("0"), IREE_STATUS_INVALID_ARGUMENT, 0);
+#endif
+}
 
 TEST_F(DriverTest, EnumerationQualifiesComputeBeforeAdvertisingEndpoints) {
   IREE_ASSERT_OK(CreateDriver());
